@@ -1,0 +1,190 @@
+#!/bin/zsh
+# tabdriver — drive iTerm2 tabs, splits, and commands from the CLI.
+# Sessions are addressed by iTerm2 session UUIDs; every mutating command
+# prints the id of the session it created so callers can track it.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+tabdriver — control iTerm2 tabs and panes
+
+Usage:
+  tabdriver list                                   List windows/tabs/sessions (id, name)
+  tabdriver new-tab [--dir DIR]                    New tab in current window; prints session id
+  tabdriver new-window [--dir DIR]                 New window; prints session id
+  tabdriver split <id> (--right|--below) [--dir DIR]   Split a session; prints new session id
+  tabdriver run <id> <command...>                  Send a command (submits with newline)
+  tabdriver read <id> [--lines N]                  Print session contents (default: last 50 lines)
+  tabdriver wait <id> --for REGEX [--timeout SEC]  Poll until output matches REGEX (default 60s)
+  tabdriver name <id> <label>                      Set the session/tab title
+  tabdriver close <id>                             Close a session
+Aliases: --v = --right (side by side), --h = --below (stacked).
+EOF
+  exit "${1:-0}"
+}
+
+die() { print -u2 -- "tabdriver: $1"; exit 1; }
+
+# Run an AppleScript from stdin with args; on error, print iTerm's message cleanly.
+as_run() { osascript - "$@" 2>&1 || true; }
+
+# --- session-scoped AppleScript template -------------------------------------
+# $1 = session id, $2.. = extra argv, body provided on stdin uses `theSession`.
+with_session() {
+  local sid=$1 body=$2; shift 2
+  local out
+  out=$(osascript - "$sid" "$@" <<EOF 2>&1
+on run argv
+  set sid to item 1 of argv
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          if (id of s as text) is equal to sid then
+            set theSession to s
+            $body
+          end if
+        end repeat
+      end repeat
+    end repeat
+  end tell
+  error "session not found: " & sid
+end run
+EOF
+  ) || true
+  if [[ $out == *"session not found"* || $out == *"execution error"* ]]; then
+    die "$out"
+  fi
+  [[ -n $out ]] && print -r -- "$out"
+  return 0
+}
+
+cd_into() {  # $1 = session id, $2 = dir
+  [[ -d $2 ]] || die "no such directory: $2"
+  # Let the shell finish initializing; text written mid-startup can be dropped.
+  sleep 0.8
+  with_session "$1" 'tell theSession to write text (item 2 of argv)
+            return ""' "cd ${(q)2}"
+}
+
+cmd=${1:-}; [[ -z $cmd ]] && usage 1
+shift
+
+case $cmd in
+  -h|--help|help) usage ;;
+
+  list)
+    osascript <<'EOF'
+tell application "iTerm2"
+  set out to ""
+  repeat with w in windows
+    set out to out & "window " & (id of w as text) & linefeed
+    set tn to 0
+    repeat with t in tabs of w
+      set tn to tn + 1
+      repeat with s in sessions of t
+        set out to out & "  tab " & tn & "  session " & (id of s as text) & "  # " & (name of s) & linefeed
+      end repeat
+    end repeat
+  end repeat
+  return out
+end tell
+EOF
+    ;;
+
+  new-tab|new-window)
+    dir=""
+    while (( $# )); do case $1 in
+      --dir) dir=$2; shift 2 ;;
+      *) die "unknown option for $cmd: $1" ;;
+    esac; done
+    mode=$([[ $cmd == new-window ]] && echo window || echo tab)
+    sid=$(osascript - "$mode" <<'EOF'
+on run argv
+  tell application "iTerm2"
+    if (item 1 of argv) is "window" or (count of windows) is 0 then
+      set w to (create window with default profile)
+    else
+      set w to current window
+      tell w to create tab with default profile
+    end if
+    return id of current session of current tab of w as text
+  end tell
+end run
+EOF
+    ) || die "failed to create $mode"
+    [[ -n $dir ]] && cd_into "$sid" "$dir"
+    print -r -- "$sid"
+    ;;
+
+  split)
+    sid=${1:-}; [[ -z $sid ]] && usage 1; shift
+    dirn="" dir=""
+    while (( $# )); do case $1 in
+      --right|--v) dirn=right; shift ;;
+      --below|--h) dirn=below; shift ;;
+      --dir) dir=$2; shift 2 ;;
+      *) die "unknown option for split: $1" ;;
+    esac; done
+    [[ -z $dirn ]] && die "split requires --right or --below"
+    newsid=$(with_session "$sid" 'tell theSession
+              if (item 2 of argv) is "right" then
+                set newS to (split vertically with same profile)
+              else
+                set newS to (split horizontally with same profile)
+              end if
+            end tell
+            return id of newS as text' "$dirn")
+    [[ -n $dir ]] && cd_into "$newsid" "$dir"
+    print -r -- "$newsid"
+    ;;
+
+  run)
+    sid=${1:-}; [[ $# -ge 2 ]] || usage 1; shift
+    with_session "$sid" 'tell theSession to write text (item 2 of argv)
+            return ""' "$*"
+    ;;
+
+  read)
+    sid=${1:-}; [[ -z $sid ]] && usage 1; shift
+    lines=50
+    while (( $# )); do case $1 in
+      --lines) lines=$2; shift 2 ;;
+      *) die "unknown option for read: $1" ;;
+    esac; done
+    with_session "$sid" 'return contents of theSession' | grep -v '^[[:space:]]*$' | tail -n "$lines"
+    ;;
+
+  wait)
+    sid=${1:-}; [[ -z $sid ]] && usage 1; shift
+    pattern="" timeout=60
+    while (( $# )); do case $1 in
+      --for) pattern=$2; shift 2 ;;
+      --timeout) timeout=$2; shift 2 ;;
+      *) die "unknown option for wait: $1" ;;
+    esac; done
+    [[ -z $pattern ]] && die "wait requires --for REGEX"
+    deadline=$(( $(date +%s) + timeout ))
+    while (( $(date +%s) < deadline )); do
+      if with_session "$sid" 'return contents of theSession' | grep -qE -- "$pattern"; then
+        print -r -- "matched: $pattern"; exit 0
+      fi
+      sleep 1
+    done
+    die "timeout (${timeout}s) waiting for /$pattern/ in session $sid"
+    ;;
+
+  name)
+    sid=${1:-}; [[ $# -ge 2 ]] || usage 1; shift
+    with_session "$sid" 'tell theSession to set name to (item 2 of argv)
+            return ""' "$*"
+    ;;
+
+  close)
+    sid=${1:-}; [[ -z $sid ]] && usage 1
+    with_session "$sid" 'close theSession
+            return ""'
+    ;;
+
+  *) die "unknown command: $cmd (try: tabdriver --help)" ;;
+esac

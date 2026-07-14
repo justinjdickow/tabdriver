@@ -58,7 +58,7 @@ this repo updates the installed copy.
 To uninstall:
 
 ```sh
-rm ~/.claude/skills/tabdriver ~/bin/tabdriver
+./uninstall.sh
 ```
 
 ## Requirements & notes

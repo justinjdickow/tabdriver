@@ -29,6 +29,17 @@ tabdriver run  "$T1" dotnet run --project Api/Api.Web
 tabdriver wait "$T1" --for 'Now listening on' --timeout 120
 ```
 
+## Using it with Claude
+
+Once the skill is installed, you don't run any of the above yourself — just tell
+Claude Code things like:
+
+> "Start my dev stack in 4 tabs" · "Split this tab and tail the API logs" ·
+> "Is the Vite server still running? Check its tab."
+
+Claude opens the tabs, names them, launches the commands, watches each pane's
+output until it sees a readiness line, and reports back what's running where.
+
 ## Install (Claude skill + CLI)
 
 The Claude Code skill lives in-repo at `.claude/skills/tabdriver/`, so **just
@@ -44,6 +55,12 @@ This symlinks the skill into `~/.claude/skills/tabdriver` and the CLI into
 `~/bin/tabdriver` (if `~/bin` exists). Because they're symlinks, `git pull` in
 this repo updates the installed copy.
 
+To uninstall:
+
+```sh
+rm ~/.claude/skills/tabdriver ~/bin/tabdriver
+```
+
 ## Requirements & notes
 
 - macOS + iTerm2 (running). No brew/pip packages needed.
@@ -53,3 +70,7 @@ this repo updates the installed copy.
 - `read` returns the visible scrollback snapshot — great for readiness checks
   and diagnosis, not a complete log stream.
 - Split semantics: `--right` = side by side, `--below` = stacked.
+
+## License
+
+[MIT](LICENSE)
